@@ -1,0 +1,89 @@
+name: Build TWRP (sm8750 / miro)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: 检出设备树
+        uses: actions/checkout@v4
+
+      - name: 释放磁盘空间
+        uses: rokibhasansagar/slimhub_actions@main
+
+      - name: 扩大构建空间
+        uses: easimon/maximize-build-space@master
+
+      - name: 配置 ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          create-symlink: true
+
+      - name: 配置 zram
+        run: |
+          sudo apt install linux-modules-extra-$(uname -r) zram-tools -y
+          sudo modprobe zram
+          sudo sed -i 's/^#PERCENT=50/PERCENT=90/' /etc/default/zramswap
+          sudo sed -i 's/^#PRIORITY=100/PRIORITY=1000/' /etc/default/zramswap
+          sudo systemctl restart zramswap
+          zramctl
+
+      - name: 安装依赖
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt update
+          sudo apt install repo -y
+          git config --global user.name "twrp-builder"
+          git config --global user.email "builder@localhost"
+
+      - name: 同步 TWRP 16.0 源码（TWRP-Test manifest）
+        run: |
+          mkdir -p $HOME/twrp
+          cd $HOME/twrp
+          repo init -u https://github.com/TWRP-Test/platform_manifest_twrp_aosp -b twrp-16.0 --depth=1
+          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
+
+      - name: 放入设备树（device/xiaomi/sm8750）
+        run: |
+          mkdir -p $HOME/twrp/device/xiaomi
+          cp -a $GITHUB_WORKSPACE $HOME/twrp/device/xiaomi/sm8750
+          rm -rf $HOME/twrp/device/xiaomi/sm8750/.git $HOME/twrp/device/xiaomi/sm8750/out
+          du -sh $HOME/twrp/device/xiaomi/sm8750
+
+      - name: 编译 recovery
+        run: |
+          cd $HOME/twrp
+          source build/envsetup.sh
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export LC_ALL=C
+          export YARP_PLATFORM=sm8750
+          export CCACHE_DIR=$HOME/twrp/.ccache
+          export CCACHE_EXEC=$(command -v ccache)
+          export CCACHE_MAXSIZE=5G
+          export USE_CCACHE=1
+          lunch twrp_sm8750-bp2a-eng
+          mka recoveryimage -j$(nproc --all)
+
+      - name: 收集产物
+        if: always()
+        run: |
+          mkdir -p $GITHUB_WORKSPACE/out
+          OUT=$HOME/twrp/out/target/product/sm8750
+          cp $OUT/recovery.img $GITHUB_WORKSPACE/out/ 2>/dev/null || true
+          cp $OUT/recovery.img.sha256sum $GITHUB_WORKSPACE/out/ 2>/dev/null || true
+          [ -f $GITHUB_WORKSPACE/out/recovery.img ] && (cd $GITHUB_WORKSPACE/out && sha256sum recovery.img > recovery.img.sha256)
+          ls -lh $GITHUB_WORKSPACE/out || true
+
+      - name: 上传 recovery.img
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twrp-miro-${{ github.run_number }}
+          path: out/
+          if-no-files-found: warn

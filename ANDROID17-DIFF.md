@@ -1,0 +1,142 @@
+# Android 17（OS4.0.3.0.XOMCNXM）与 A16 设备树的差异核对
+
+数据来源：官方 fastboot 包 `miro_images_OS4.0.3.0.XOMCNXM_20261106` 内的
+`vendor_boot.img` → ramdisk → `first_stage_ramdisk/fstab.qcom`；
+以及 `super.img` → LP 元数据 → vendor 逻辑分区（EROFS）→ `/etc/vintf/manifest`。
+vendor_boot 构建指纹：`miro:15/OS4.0.2.1.XOMCN`，页大小 4096，header v4，LZ4 legacy 压缩，ramdisk 80 MB / 421 个内核模块。
+
+## 结论先行
+
+**加密方案没变，这是最关键的结论。** `/data` 仍是 FBEv2：
+
+```
+fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0
+keydirectory=/metadata/vold/metadata_encryption
+metadata_encryption=aes-256-xts:wrappedkey_v0
+```
+
+与 A16 相比只多了 `inlinecrypt_optimized` 标志，算法族、wrappedkey 版本、metadata 密钥位置全部一致。
+也就是说设备树里 `TW_INCLUDE_FBE` + `TW_USE_FSCRYPT_POLICY := 2` + `BOARD_USES_QCOM_FBE_DECRYPTION`
+这套配置在 Android 17 上依然成立，之前担心的"底包代差导致解不开 data"大概率不会发生。
+
+## 需要改的地方
+
+| 项目 | A16 设备树写法 | A17 实际 | 处理 |
+|---|---|---|---|
+| rescue 分区挂载点 | `/cache → rescue` | `/mnt/rescue` | fstab 已改 |
+| `/data` 文件系统 | 只有 f2fs | f2fs + 小米私有 `mifs` 双条目 | 保留 f2fs，忽略 mifs |
+| `mi_ext` 挂载 | `/mi_ext` 直挂 | 先挂 `/mnt/vendor/mi_ext` 再 bind 到 `/mi_ext` | fstab 已按 bind 逻辑改 |
+| 新增分区 | 无 | `vm-bootsys`、`vm-persist`、`spunvm`、`qmcs`、`logfs`、`modemfirmware` | TWRP 不需要，未加入 |
+| 固件分区 | 有 | `modem → /vendor/firmware_mnt`、`dsp`、`bluetooth`、`qmcs` 仍在 | 保持不挂载 |
+
+## 分区与槽位
+
+`boot`、`init_boot`、`vendor_boot`、`dtbo`、`recovery` 全部 `slotselect`，确认是虚拟 A/B + 独立 recovery 分区，
+与设备树里 `BOARD_USES_RECOVERY_AS_BOOT := false` + `BOARD_RECOVERYIMAGE_PARTITION_SIZE := 104857600` 一致。
+
+## super.img / vendor 分区已解出（KeyMint 结论）
+
+`images/super.img` 是 Android sparse 格式（11.81 GB），用自写 sparse 读取器解出 LP 元数据：
+`metadata_max_size 65536`、3 个槽位、block 4096；9 个 extent 全部是 **EROFS**，对应 9 个 a 槽逻辑分区
+（`odm/product/system/system_dlkm/system_ext/vendor/vendor_dlkm/mi_product/mi_ext`），b 槽 extent 为空。
+
+vendor 分区（817,725,440 B）实测：
+
+- **KeyMint 是 AIDL 版 `android.hardware.security.keymint`，version 3**（不是 HIDL keymaster）。
+  声明在 `vendor/etc/vintf/manifest/android.hardware.security.keymint-service-qti.xml`：
+  `IKeyMintDevice/default`、`IRemotelyProvisionedComponent/default` 均为 v3，另有
+  `android.hardware.security.secureclock.ISecureClock/default` 和 `sharedsecret.ISharedSecret/default`（AIDL）。
+- 服务定义 `vendor/etc/init/android.hardware.security.keymint-service-qti.rc`：
+  service 名 `vendor.keymint-qti`，可执行文件 `/vendor/bin/hw/android.hardware.security.keymint-service-qti`，
+  `class early_hal`；gatekeeper 也是 AIDL（`android.hardware.gatekeeper-service-qti.rc`）。
+- `vendor/build.prop`：`ro.vendor.build.version.release=15`、`sdk=35`、`incremental=OS4.0.2.1.XOMCN`、
+  `build.date=Wed Nov 4 00:05:03 CST 2026` —— vendor 分区沿用 Android 15 基线（vendor 冻结，属正常）。
+- `system` 分区 `system/build.prop`：`ro.build.version.release=17`、`sdk=37`、
+  `incremental=17OS4.0.261106.181832371.QCPECN.S`、`build.date=Fri Nov 6 18:24:10 CST 2026`、
+  `security_patch=2026-10-01` —— 与包名 OS4.0.3.0 / 20261106 吻合，确认整包是 Android 17。
+
+对设备树的影响：**不需要新增 BOARD 变量**。标准 TWRP 的 `TW_INCLUDE_CRYPTO := true` 会自动把
+`libkeymint_support`、`libkeymint`、`android.hardware.security.keymint-V1-ndk_platform.so`、
+`android.system.keystore2-V1-ndk_platform.so`、`android.security.maintenance-ndk_platform.so`、`keystore2`
+等 AIDL keymint 组件编进 recovery（见 `Android.mk` / `prebuilt/Android.mk` 的 FBE 段）。
+ASRP 原树里的 `AERA_DEFAULT_KEYMASTER_VERSION := 4.0` 是它们自改 recovery 的变量，TWRP 14.1 没有对应项，改写时已丢弃。
+我们 `recovery/root/vendor/lib64/` 里已有原厂 `android.hardware.security.keymint-V1-ndk.so`。
+
+## 还没核实的
+
+- ~~**KeyMint 服务二进制的拉起方式**~~：已在 v0.4 解决，见文末「A16 成品镜像解包对比」。
+- **模块依赖顺序**：A17 vendor_boot 内有 421 个模块，但 recovery 需要的那批（触摸 `focaltech_touch.ko`、
+  面板 `panel_event_notifier.ko`、Wi-Fi `qca_cld3_peach_v2.ko`）仍来自 vendor_dlkm，需在真机挂载后核对。
+
+## 对编译的意义
+
+fstab 差异已经在 v0.2 设备树里更新，KeyMint 核实后其余配置无需改动。
+
+---
+
+## A16 成品镜像解包对比（v0.4 的依据）
+
+来源：SourceForge `recovery-for-xiaomi-devices/files/miro/`，同作者 lingqiqi5211 的两个 104,857,600 B 镜像：
+`twrp-3.7.1_16-miro-lingqiqi5211.img`（2026-09-15）和 `yarp-4.0.0_16-miro-lingqiqi5211.img`（2026-11-29）。
+另有一个旧的 `twrp-3.7.1_16_A15-miro-Kyuofox.img`。
+
+`twrp-3.7.1_16-miro-lingqiqi5211.img` 解包结果：Android boot header v4、kernel_size 0、
+ramdisk 55,702,100 B（LZ4 legacy）→ cpio 1237 条 / 127 MB。
+`prop.default`：`twrp_sm8750-eng`、`recovery 99.87.36`、SDK 36、构建 2026-09-12 —— 是多机型共用的 sm8750 通用构建。
+
+它比 ASRP 树（也就比我们 v0.3）多出来的关键东西：
+
+| 项目 | 成品里的做法 | 我们 v0.3 的状态 |
+|---|---|---|
+| keymint HAL 二进制 | `vendor/bin/hw/android.hardware.security.keymint-service-qti`（202,577 B，自编译） | **缺**（ASRP 树就没带） |
+| gatekeeper HAL | `vendor/bin/hw/android.hardware.gatekeeper-service-qti` | **缺** |
+| keymint 相关库 | keymint-V3-ndk、rkp-V3-ndk、secureclock-V1-ndk、sharedsecret-V1-ndk、weaver-V2-ndk、libqtikeymint、libqtikeymaster4、libkeymasterutils、libkeymasterdeviceutils、hw/libqtigatekeeper 等 | **缺**（只有 keymint-V1-ndk） |
+| init 启动链 | 显式 `start vendor.qseecomd`；等 `vendor.sys.listeners.registered` 再 `start vendor.gatekeeper_default`；keymint 由 `prepdecrypt.sh` 用 `setprop ctl.start vendor.keymint-qti` 晚启动 | `class hal` 的服务在标准 TWRP 下**根本不会启动**（TWRP init.rc 只 `class_start default`）；qseecomd/gatekeeper 也没人 start |
+| vendor 分区覆盖问题 | `/twrplib` 在运行时 bind 住 ramdisk 的 libs/bin，`hal-launch.sh` 从那里起 HAL（真实 vendor 分区挂上后会盖掉 ramdisk 的 `/vendor`、`/odm`） | 未处理 |
+| 版本属性 | `prepdecrypt.sh` 挂 system/vendor 读真实 `ro.build.version.release` / `security_patch` 再启动 keymint | 未处理（BoardConfig 用 99.87.36 / 2099-12-31 顶） |
+| fstab | 仍是 A16 写法：`/cache → rescue`、`/mi_ext` 直接挂 | 已按 A17 改成 `/mnt/rescue`、`/mnt/vendor/mi_ext` |
+
+v0.4 已做的改动：从 A17 `super.img` 的 vendor 分区抽出原厂
+`android.hardware.security.keymint-service-qti`（85,200 B）与 `android.hardware.gatekeeper-service-qti`（51,264 B），
+用 `readelf -d` 递归求依赖闭包，补了 21 个库（`android.hardware.security.keymint-V3-ndk.so`、`rkp-V3-ndk.so`、
+`secureclock-V1-ndk.so`、`sharedsecret-V1-ndk.so`、`libqtikeymint.so`、`libkeymasterutils.so`、
+`libkeymasterdeviceutils.so`、`libqtigatekeeper.so` 等）到 `recovery/root/vendor/lib64/`；
+`init.recovery.qcom.rc` 里加了 `on fs … start vendor.qseecomd`、`on boot class_start hal`、
+`on property:vendor.sys.listeners.registered=true start vendor.gatekeeper_default`，keymint 服务改为
+`user system / group system drmrpc`。
+
+**还没搬的**（成品里最"重"的三块，需要真机 log 才能调）：
+`hal-launch.sh` + `/twrplib` 的 vendor 覆盖规避、`prepdecrypt.sh` 的版本属性对齐、以及 weaver/strongbox 的 SKU 分支逻辑。
+如果 v0.4 能进 TWRP 但解密失败，下一步就是照成品把这三块补上。
+
+---
+
+## v0.5：rebase 到 lingqiqi5211 开源设备树（2026-12-16）
+
+确认 A16/A17 两个成品镜像对应的源码是公开的：
+`https://github.com/lingqiqi5211/twrp_device_xiaomi_sm8750_sm8850`，`twrp-16.0` 分支，
+commit `583bd15`（2026-10-27），tag `2026-09-12-8573ca9` / `2026-11-29-06dee256` 与两个成品构建日期对得上；
+配套 fork 有 `android_bootable_recovery`、`android_build_soong`、`android_vendor_twrp`，
+清单是 `TWRP-Test/platform_manifest_twrp_aosp` 的 `twrp-16.0` 分支（manifest 里已把 recovery、build、soong 等替换为
+TWRP-Test 的 android_* fork，即 lingqiqi5211 这套代码）。构建步骤：设备树放 `device/xiaomi/sm8750`，
+`YARP_PLATFORM=sm8750`，`lunch twrp_sm8750-bp2a-eng`，`mka recoveryimage`。
+
+v0.5 直接把整棵树换成这份 `twrp-16.0`（690 个文件），其中已经带有 miro 的 SKU 配置
+（`platform/sku/miro.rc` + `platform/sm8750/overlay/` 292 个文件）、NXP eSE weaver 服务与库、
+`hal-launch.sh` + `/twrplib`、`prepdecrypt.sh`、完整 keymint V3 库/VINTF manifest。
+与 v0.4 的 A17 结论逐条对账：
+
+| 项目 | v0.4 结论 | 在 lq_tree 里 |
+|---|---|---|
+| `/data` 加密参数 | A17 与 A16 同，只是多 `inlinecrypt_optimized` | **树里的 fstab 已经带 `inlinecrypt_optimized`、`reservedsize=128M`、`sysfs_path=…`、`checkpoint=fs`**，不用改 |
+| rescue 挂载点 | A17 原厂是 `/mnt/rescue` | TWRP 自己的 `twrp.flags`/`recovery.fstab` 仍用 `rescue → /cache`（TWRP 规范化挂载点，块设备名 `rescue` 没变）|
+| mi_ext | A17 原厂先挂 `/mnt/vendor/mi_ext` 再 bind | TWRP 直接 `mi_ext → /mi_ext`（逻辑分区名没变，TWRP 自己挂）|
+| 内核 | 我们树里 6.6.77（A16），手机 6.6.118（A17） | **recovery.img 不含内核**（`BOARD_EXCLUDE_KERNEL_FROM_RECOVERY_IMAGE := true`，成品实测 boot header `kernel_size=0`），运行时用手机原厂 boot.img 的 6.6.118 内核；树里 `prebuilt/kernel` 是 6.6.30 只是编译占位（GKI android15-8 KMI）|
+| KeyMint / gatekeeper | AIDL KeyMint v3 | 树内已有 keymint-service-qti(自编译 202,577 B)、gatekeeper、`android.hardware.security.keymint-V3-ndk` 等整套 |
+
+剩下的风险：树内打的 vendor/odm blob 是 A16 时期萃取（keymint 自编译、`libqtikeymint.so` 等与 A17 vendor 分区原厂 blob
+哈希不同，如 A17 原厂 `keymint-service-qti` 为 85,200 B）。若真机上 keymint/gatekeeper 起不来或解密失败，
+下一步就用 A17 `super.img` vendor 分区的原厂 blob 替换对应文件再编。
+
+已改动的文件：`.github/workflows/build-twrp.yml`（改为 TWRP-Test manifest + `twrp_sm8750-bp2a-eng`）、
+`README.md`；`UPSTREAM-README.md` 保留上游原说明。至 v0.5 仍未编译、未上机验证。
