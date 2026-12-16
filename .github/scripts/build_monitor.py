@@ -75,7 +75,11 @@ def collect_text(log_path):
     workspace = os.environ.get("GITHUB_WORKSPACE", ".")
     parts.append(run_command(["df", "-h", workspace, "/", "/mnt"]))
     parts.append(run_command(["bash", "-lc", "ps -eo pid,ppid,rss,pcpu,stat,comm --sort=-rss | head -n 18"]))
-    parts.append(run_command(["bash", "-lc", "du -x -h --max-depth=2 /home/runner/work /home/runner/actions-runner /tmp /var/log /var/cache 2>/dev/null | sort -h | tail -n 25"], timeout=20))
+    du_out = run_command(
+        ["du", "-x", "-h", "--max-depth=2", "/home/runner/work", "/home/runner/actions-runner", "/tmp", "/var/log", "/var/cache"],
+        timeout=15,
+    )
+    parts.append("\n".join(du_out.splitlines()[-25:]))
     text = "\n".join(parts)
     return text[-64000:]
 

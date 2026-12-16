@@ -48,6 +48,27 @@ jobs:
           git config --global user.name "twrp-builder"
           git config --global user.email "builder@localhost"
 
+      - name: 配置 ZRAM 交换空间（Android 17 Soong 需要）
+        run: |
+          sudo modprobe zram num_devices=1 || {
+            export DEBIAN_FRONTEND=noninteractive
+            sudo apt-get update -y
+            sudo apt-get install -y zram-tools || true
+            sudo modprobe zram num_devices=1 || true
+          }
+          if [ -b /dev/zram0 ]; then
+            echo zstd | sudo tee /sys/block/zram0/comp_algorithm >/dev/null 2>&1 || \
+              echo lz4 | sudo tee /sys/block/zram0/comp_algorithm >/dev/null 2>&1 || true
+            echo 32G | sudo tee /sys/block/zram0/disksize >/dev/null
+            sudo mkswap -f /dev/zram0
+            sudo swapon -p 100 /dev/zram0
+          else
+            echo "WARNING: /dev/zram0 不可用，将仅使用磁盘 swap"
+          fi
+          sudo sysctl -w vm.swappiness=180 vm.watermark_boost_factor=0 vm.watermark_scale_factor=125 || true
+          free -h
+          sudo swapon --show
+
       - name: 同步 TWRP 16.0 源码（TWRP-Test manifest）
         run: |
           mkdir -p $GITHUB_WORKSPACE/twrp
@@ -91,6 +112,8 @@ jobs:
           export CCACHE_EXEC=$(command -v ccache)
           export CCACHE_MAXSIZE=3G
           export USE_CCACHE=1
+          export GOGC=50
+          export GOMEMLIMIT=10GiB
           mkdir -p "$GITHUB_WORKSPACE/out"
           BUILD_LOG="$GITHUB_WORKSPACE/out/build.log"
           TMP_ROOT="$GITHUB_WORKSPACE/tmp"
