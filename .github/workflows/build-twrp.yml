@@ -23,8 +23,8 @@ jobs:
       - name: 扩大构建空间
         uses: easimon/maximize-build-space@master
         with:
-          root-reserve-mb: 4096
-          swap-size-mb: 12288
+          root-reserve-mb: 8192
+          swap-size-mb: 8192
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
@@ -89,10 +89,15 @@ jobs:
           export YARP_PLATFORM=sm8750
           export CCACHE_DIR=$GITHUB_WORKSPACE/twrp/.ccache
           export CCACHE_EXEC=$(command -v ccache)
-          export CCACHE_MAXSIZE=5G
+          export CCACHE_MAXSIZE=3G
           export USE_CCACHE=1
           mkdir -p "$GITHUB_WORKSPACE/out"
           BUILD_LOG="$GITHUB_WORKSPACE/out/build.log"
+          TMP_ROOT="$GITHUB_WORKSPACE/tmp"
+          mkdir -p "$TMP_ROOT"
+          export TMPDIR="$TMP_ROOT"
+          export TMP="$TMP_ROOT"
+          export TEMP="$TMP_ROOT"
 
           LIVE_PID=""
           if [ -n "${CHECK_ID:-}" ]; then
@@ -105,6 +110,18 @@ jobs:
             LIVE_PID=$!
           fi
 
+          PROGRESS_PID=""
+          (
+            while true; do
+              sleep 120
+              echo "=== 编译进度 $(date -u +%H:%M:%S) | 日志 $(wc -l < "$BUILD_LOG") 行 / $(du -h "$BUILD_LOG" | cut -f1) ==="
+              tail -n 2 "$BUILD_LOG" | cut -c1-300
+            done
+          ) &
+          PROGRESS_PID=$!
+
+          # 关键：构建完整输出只写入构建卷上的 build.log，不通过 tee 灌进 GitHub Runner 的标准输出日志，
+          # 避免 Runner 自身日志把根分区写满导致 “lost communication”。
           (
             set -eo pipefail
             echo "=== 构建开始：$(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
@@ -112,13 +129,13 @@ jobs:
             echo "nproc=$(nproc 2>/dev/null || echo unknown) nproc_all=$(nproc --all 2>/dev/null || echo unknown)"
             free -h || true
             sudo swapon --show || swapon --show || true
-            df -h "$GITHUB_WORKSPACE" || true
+            df -h "$GITHUB_WORKSPACE" / || true
             (
               while true; do
                 sleep 60
                 echo "=== 运行中资源 $(date -u +%H:%M:%S) ==="
                 free -h | sed -n '1,2p'
-                df -h "$GITHUB_WORKSPACE" | tail -n 1
+                df -h "$GITHUB_WORKSPACE" / | tail -n 2
               done
             ) &
             MON_PID=$!
@@ -135,21 +152,29 @@ jobs:
             # 输出每条 Ninja 实际命令与完整编译器报错，便于出错时直接定位具体命令/源码行
             export NINJA_ARGS="-v"
             mka recoveryimage -j"$JOBS"
-          ) 2>&1 | tee "$BUILD_LOG"
-          rc=${PIPESTATUS[0]}
+          ) > "$BUILD_LOG" 2>&1
+          rc=$?
+
+          if [ -n "${PROGRESS_PID:-}" ]; then
+            kill "$PROGRESS_PID" 2>/dev/null || true
+          fi
           if [ -n "${LIVE_PID:-}" ]; then
             kill "$LIVE_PID" 2>/dev/null || true
           fi
+          echo "BUILD_EXIT_CODE=${rc}" >> "$BUILD_LOG"
           if [ -n "${CHECK_ID:-}" ]; then
             if [ "$rc" -eq 0 ]; then LIVE_CONCLUSION=success; else LIVE_CONCLUSION=failure; fi
             python3 "$GITHUB_WORKSPACE/device_tree/.github/scripts/build_monitor.py" finish "$CHECK_ID" "$BUILD_LOG" "$LIVE_CONCLUSION" 2>/tmp/live_check_finish.err || true
           fi
-          set -e
-          echo "BUILD_EXIT_CODE=${rc}" | tee -a "$BUILD_LOG"
+
+          echo "=== 构建日志尾部（最多 60 行）==="
+          tail -n 60 "$BUILD_LOG" || true
+          echo "=== 错误摘要 ==="
+          grep -nE 'FAILED:|error:|fatal error:|ninja: build stopped|No space left|BUILD_EXIT_CODE' "$BUILD_LOG" | tail -n 80 || true
           echo "=== 构建后资源 ==="
           free -h || true
           sudo swapon --show || swapon --show || true
-          df -h "$GITHUB_WORKSPACE" || true
+          df -h "$GITHUB_WORKSPACE" / || true
           ccache -s 2>/dev/null | head -n 20 || true
           exit "$rc"
 
