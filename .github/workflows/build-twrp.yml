@@ -50,20 +50,37 @@ jobs:
 
       - name: 配置 ZRAM 交换空间（Android 17 Soong 需要）
         run: |
-          sudo modprobe zram num_devices=1 || {
+          sudo modprobe zram num_devices=2 || {
             export DEBIAN_FRONTEND=noninteractive
             sudo apt-get update -y
             sudo apt-get install -y zram-tools || true
-            sudo modprobe zram num_devices=1 || true
+            sudo modprobe zram num_devices=2 || true
           }
-          if [ -b /dev/zram0 ]; then
-            echo zstd | sudo tee /sys/block/zram0/comp_algorithm >/dev/null 2>&1 || \
-              echo lz4 | sudo tee /sys/block/zram0/comp_algorithm >/dev/null 2>&1 || true
-            echo 32G | sudo tee /sys/block/zram0/disksize >/dev/null
-            sudo mkswap -f /dev/zram0
-            sudo swapon -p 100 /dev/zram0
+          if [ ! -b /dev/zram1 ] && [ -e /sys/class/zram-control/hot_add ]; then
+            echo 1 | sudo tee /sys/class/zram-control/hot_add >/dev/null 2>&1 || true
+          fi
+          ZRAM_DEV=""
+          for dev in /dev/zram0 /dev/zram1; do
+            if [ -b "$dev" ]; then
+              name=$(basename "$dev")
+              sudo swapoff "$dev" 2>/dev/null || true
+              # 镜像可能预置了默认 zram0 交换区，必须先 reset 才能重设 disksize
+              echo 1 | sudo tee "/sys/block/$name/reset" >/dev/null 2>&1 || true
+              if echo zstd | sudo tee "/sys/block/$name/comp_algorithm" >/dev/null 2>&1 || \
+                 echo lz4 | sudo tee "/sys/block/$name/comp_algorithm" >/dev/null 2>&1; then
+                if echo 32G | sudo tee "/sys/block/$name/disksize" >/dev/null 2>&1; then
+                  ZRAM_DEV="$dev"
+                  break
+                fi
+              fi
+            fi
+          done
+          if [ -n "$ZRAM_DEV" ]; then
+            sudo mkswap -f "$ZRAM_DEV"
+            sudo swapon -p 100 "$ZRAM_DEV"
+            echo "ZRAM enabled on $ZRAM_DEV"
           else
-            echo "WARNING: /dev/zram0 不可用，将仅使用磁盘 swap"
+            echo "WARNING: ZRAM 配置失败，将仅使用磁盘 swap"
           fi
           sudo sysctl -w vm.swappiness=180 vm.watermark_boost_factor=0 vm.watermark_scale_factor=125 || true
           free -h
