@@ -165,3 +165,47 @@ v0.6 改动：
    并把 `ro.bootimage.build.version.security_patch` 对齐到合法值（resetprop 失败也拒绝）；校验不过时
    `twrp.crypto.blocked=1`、`crypto.ready=0` 且不启动 `vendor.keymint-qti`；`finish_error()` 不再兜底启动 KeyMint。
    已用 mock getprop/resetprop 测试 6 个场景（合法 17、空 vendor patch、2099 合成值、99.87.36 等）全部通过。
+---
+
+## 2026-12-16 三方复核：官方 A17 线刷包 / 最新成品 / 成熟 A17 TWRP / 我们 v0.6
+
+### `/data` 解密链结论
+
+- **加密参数一致**：官方 `vendor_boot` 的 `/data` 行与我们 `recovery.fstab` 的关键字段逐项一致：
+  `fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0`、
+  `keydirectory=/metadata/vold/metadata_encryption`、
+  `metadata_encryption=aes-256-xts:wrappedkey_v0`、`quota,reservedsize=128M,sysfs_path=...,checkpoint=fs`。
+- 官方 f2fs 行比我们多 `compress_mode=user,compress_cache,atgc,age_extent_cache` 及 `check` 挂载选项；
+  另有同设备的 `mifs` 备选行。TWRP 只保留 f2fs 是常规做法，不改变解密参数；若真机 userdata 被格式化为 mifs 才会成为问题。
+- 最新成品 `YARP-4.0.0-...-20261129.img` 的 gatekeeper / secure_element 触发器显式加了
+  `property:twrp.storage.ready=1`；我们的 `qseecomd` 本身只在 `twrp.storage.ready=1` 启动，
+  gatekeeper 又等 `vendor.sys.listeners.registered=true`，secure_element 还等同一条件，因此现有链路是间接门控，并非缺失启动条件。
+- 成品最新版的 `prepdecrypt.sh` 没有属性守卫且 `finish_error()` 仍会启动 KeyMint；我们 v0.6 的守卫与成熟
+  dada (A17, SM8750) 的核心逻辑一致且更宽容（release 14–25 对 17 也能通过），不会把合成 99.87.36 / 2099-12-31 传给 TA。
+  通过后启动 KeyMint 的顺序与成品/dada 相同。
+- 小米 17 系列提到的 vold AES-256-GCM 补丁，在 TWRP-Test `twrp-16.0` 的 `Decrypt.cpp` 中已包含，无需重复打。
+
+### 唯一实质性差异：vendor KeyMint/Gatekeeper 预编译文件仍是 A16 时期版本
+
+官方 A17 包的 vendor 文件与当前设备树 overlay：
+
+| 文件 | 官方 A17 | 我们 v0.6 |
+|---|---:|---:|
+| `vendor/bin/hw/android.hardware.security.keymint-service-qti` | 85,200 B | 202,577 B（自编译） |
+| `vendor/bin/hw/android.hardware.gatekeeper-service-qti` | 51,264 B | 66,377 B |
+| `vendor/lib64/libqtikeymint.so` | 307,056 B | 290,616 B |
+| `vendor/lib64/libkeymasterdeviceutils.so` | 84,552 B | 51,728 B |
+| `vendor/lib64/libkeymasterutils.so` | 269,064 B | 349,409 B |
+
+- 相同的：keymint-V3/rkp-V3/secureclock-V1/sharedsecret-V1/gatekeeper-V1 NDK 库、`libkeymaster_messages.so`、
+  `libqtigatekeeper.so`。
+- 成熟 `twrp-dada-android17-generic`（同 SM8750/A17）从官方 A17 全量包抽取官方 blobs，并做 ELF 修补：
+  KeyMint `replace_needed libbinder_ndk.so -> libbinder_ndk-sdk35.so`、KeyMint/Gatekeeper `add_needed libcxx.so`，
+  `libkeymasterutils.so` `add_needed libcrypto-sdk35.so`；`libqtigatekeeper/libqtikeymint` 直接用官方文件。
+- 这一差异是剩余最大不确定性：若真机上 KeyMint 起不来或 TA 拒绝解包 wrapped key，下一步应换成官方 A17 blobs
+  （本地已有 `/home/user/work/rom/vendor_pick/` 缓存）并按 dada 方式修 NEEDED，重编 v0.7；属于静态无法证明的部分。
+
+### 仍需真机才能确认的项目
+
+KeyMint 与 TEE/TA 的实际协商、FBEv2 wrappedkey 解包、metadata 解密、f2fs 挂载和锁屏密码校验，云主机无法执行。
+在真机 `fastboot boot` 临时启动前不要格式化 data，先保留 `/tmp/recovery.log`。
