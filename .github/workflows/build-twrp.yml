@@ -19,11 +19,12 @@ jobs:
         uses: easimon/maximize-build-space@master
         with:
           root-reserve-mb: 2048
-          swap-size-mb: 2048
+          swap-size-mb: 8192
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
           remove-codeql: 'true'
+          remove-docker-images: 'true'
 
       - name: 检出设备树
         uses: actions/checkout@v4
@@ -58,7 +59,9 @@ jobs:
           du -sh $GITHUB_WORKSPACE/twrp/device/xiaomi/sm8750
 
       - name: 编译 recovery
+        shell: bash
         run: |
+          set +e
           cd $GITHUB_WORKSPACE/twrp
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL=C
@@ -67,12 +70,49 @@ jobs:
           export CCACHE_EXEC=$(command -v ccache)
           export CCACHE_MAXSIZE=5G
           export USE_CCACHE=1
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          BUILD_LOG="$GITHUB_WORKSPACE/out/build.log"
+
+          (
+            set -eo pipefail
+            echo "=== 构建开始：$(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+            echo "=== 构建前资源 ==="
+            echo "nproc=$(nproc 2>/dev/null || echo unknown) nproc_all=$(nproc --all 2>/dev/null || echo unknown)"
+            free -h || true
+            sudo swapon --show || swapon --show || true
+            df -h "$GITHUB_WORKSPACE" || true
+            (
+              while true; do
+                sleep 60
+                echo "=== 运行中资源 $(date -u +%H:%M:%S) ==="
+                free -h | sed -n '1,2p'
+                df -h "$GITHUB_WORKSPACE" | tail -n 1
+              done
+            ) &
+            MON_PID=$!
+            trap 'kill $MON_PID 2>/dev/null || true' EXIT
+
+            source build/envsetup.sh
+            lunch twrp_sm8750-bp2a-eng
+
+            JOBS="$(nproc 2>/dev/null || echo 2)"
+            [ "$JOBS" -gt 4 ] && JOBS=4
+            [ "$JOBS" -lt 2 ] && JOBS=2
+            echo "=== 并行编译任务数：${JOBS} ==="
+
+            # 输出每条 Ninja 实际命令与完整编译器报错，便于出错时直接定位具体命令/源码行
+            export NINJA_ARGS="-v"
+            mka recoveryimage -j"$JOBS"
+          ) 2>&1 | tee "$BUILD_LOG"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "BUILD_EXIT_CODE=${rc}" | tee -a "$BUILD_LOG"
+          echo "=== 构建后资源 ==="
           free -h || true
-          df -h $GITHUB_WORKSPACE || true
-          source build/envsetup.sh
-          lunch twrp_sm8750-bp2a-eng
-          # 控制并行编译内存占用，避免 ubuntu-latest 构建到一半被 OOM/失联
-          mka recoveryimage -j2
+          sudo swapon --show || swapon --show || true
+          df -h "$GITHUB_WORKSPACE" || true
+          ccache -s 2>/dev/null | head -n 20 || true
+          exit "$rc"
 
       - name: 收集产物
         if: always()
@@ -83,6 +123,12 @@ jobs:
           cp $OUT/recovery.img.sha256sum $GITHUB_WORKSPACE/out/ 2>/dev/null || true
           [ -f $GITHUB_WORKSPACE/out/recovery.img ] && (cd $GITHUB_WORKSPACE/out && sha256sum recovery.img > recovery.img.sha256)
           ls -lh $GITHUB_WORKSPACE/out || true
+          if [ -f $GITHUB_WORKSPACE/out/build.log ]; then
+            echo '=== 构建日志尾部 ==='
+            tail -n 80 $GITHUB_WORKSPACE/out/build.log || true
+            echo '=== 错误摘要 ==='
+            grep -nE 'FAILED:|error:|fatal error:|ninja: build stopped|BUILD_EXIT_CODE' $GITHUB_WORKSPACE/out/build.log | tail -n 100 || true
+          fi
 
       - name: 上传 recovery.img
         if: always()
