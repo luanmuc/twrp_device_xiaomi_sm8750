@@ -140,3 +140,28 @@ v0.5 直接把整棵树换成这份 `twrp-16.0`（690 个文件），其中已�
 
 已改动的文件：`.github/workflows/build-twrp.yml`（改为 TWRP-Test manifest + `twrp_sm8750-bp2a-eng`）、
 `README.md`；`UPSTREAM-README.md` 保留上游原说明。至 v0.5 仍未编译、未上机验证。
+
+---
+
+## v0.6：吸收其他 Android 17 TWRP 参考（2026-12-16）
+
+参考 GitHub 上其他设备的 Android 17（API 37）TWRP 作品后补的改动（官方 TWRP-Test 只有 `twrp-16.0`
+分支，所有 Android 17 作品都是 twrp-16.0 源码 + 适配 A17 的设备树，和本仓库一致）：
+
+| 来源 | 借鉴的点 | 我们怎么改 |
+|---|---|---|
+| `huanghaha33-alt/twrp-dada-android17-generic`（小米 15 dada，SM8750，Android 17） | OS4 新动态分区 `mi_product`；KeyMint 属性守卫 | 见下 1、2 |
+| `antocorvo3000/twrp-xiaomi-17-series`（小米 17 系列，SM8850，A17） | vold `Decrypt_User_Synth_Pass` 的 AES-GCM 补丁、不启动 StrongBox | 已核对 TWRP-Test `android_system_vold` `twrp-16.0` 的 `Decrypt.cpp`：tag 切分/校验与 LSKF 零填充修复**已经包含**，无需再打补丁；StrongBox 本树 `weaver-vendor.sh` 也本来就不启动 |
+| `fotlim/TWRP-device_xiaomi_sm8475_thor` `docs/DECRYPT-A17.md`（小米 12S Ultra，A17） | 解密失败 `-62 KEY_REQUIRES_UPGRADE`/`-38 INVALID_ARGUMENT` 根因是 `ro.build.version.release` 不是设备真实版本（TA 对比 keyblob 的 TAG_OS_VERSION） | 本树通过 `prepdecrypt.setpatch true` 在运行时挂 system/vendor 读真实 `build.prop` 并用 resetprop 覆写；v0.6 再加守卫：属性不像真实 A17 值就拒绝启动 KeyMint |
+| `north1952/twrp_device_xiaomi_byron`（小米 17 Max，SM8850，A17） | 用设备自己 A17 boot.img 的 kernel/dtb；fstab 按原厂取 | 我们 `BOARD_EXCLUDE_KERNEL_FROM_RECOVERY_IMAGE := true`，内核本来就用手机原厂 6.6.118，不用改 |
+
+v0.6 改动：
+
+1. `recovery.fstab`：加 `mi_product → /mi_product`（erofs/ext4 两行）；`twrp.flags`：加 `/mi_product` 逻辑分区；
+   `BoardConfig.mk`：`AB_OTA_PARTITIONS += recovery mi_ext mi_product`。
+2. `recovery/root/platform/sm8750/overlay/system/bin/prepdecrypt.sh`：
+   `start_crypto_services()` 加 Android 17 守卫——检查 `ro.build.version.release` 是 14–25 的纯数字（拒绝
+   99.87.36 合成值）、system/vendor security_patch 是 20xx-0x-01 / 20xx-1x-01 格式（拒绝 2099-12-31），
+   并把 `ro.bootimage.build.version.security_patch` 对齐到合法值（resetprop 失败也拒绝）；校验不过时
+   `twrp.crypto.blocked=1`、`crypto.ready=0` 且不启动 `vendor.keymint-qti`；`finish_error()` 不再兜底启动 KeyMint。
+   已用 mock getprop/resetprop 测试 6 个场景（合法 17、空 vendor patch、2099 合成值、99.87.36 等）全部通过。

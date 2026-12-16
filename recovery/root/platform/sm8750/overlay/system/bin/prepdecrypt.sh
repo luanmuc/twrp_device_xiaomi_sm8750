@@ -98,10 +98,52 @@ wait_for_service() {
 }
 
 # The HAL reads the version properties in its constructor and hands them to the
-# TA, so it is left disabled until they match the installed system. Start it
-# even when they could not be read: keystore2 blocks until KeyMint registers,
-# and nothing decrypts without it.
+# TA, so it is left disabled until they match the installed system.
+# Android 17 port guard: never start KeyMint with TWRP's synthetic defaults
+# (99.87.36 / 2099-12-31) or unreadable build.prop values. The TA compares
+# TAG_OS_VERSION with the keyblob and answers KEY_REQUIRES_UPGRADE, then
+# upgradeKey() fails with INVALID_ARGUMENT. Refuse to start KeyMint unless the
+# properties look like real installed-system values.
 start_crypto_services() {
+	os_release="$(getprop ro.build.version.release)"
+	system_patch="$(getprop ro.build.version.security_patch)"
+	vendor_patch="$(getprop ro.vendor.build.security_patch)"
+	os_release_valid=1
+	system_patch_valid=1
+	vendor_patch_valid=1
+	case "$os_release" in
+		1[4-9]|2[0-5]) ;;
+		*) os_release_valid=0 ;;
+	esac
+	case "$system_patch" in
+		20[2-3][0-9]-0[1-9]-01|20[2-3][0-9]-1[0-2]-01) ;;
+		*) system_patch_valid=0 ;;
+	esac
+	case "$vendor_patch" in
+		20[2-3][0-9]-0[1-9]-01|20[2-3][0-9]-1[0-2]-01) ;;
+		*) vendor_patch_valid=0 ;;
+	esac
+	if [ "$os_release_valid" != "1" ] ||
+	   [ "$system_patch_valid" != "1" ] ||
+	   [ "$vendor_patch_valid" != "1" ]; then
+		log_print 0 "Android 17 guard: refusing KeyMint with unexpected platform properties (release='$os_release' system_patch='$system_patch' vendor_patch='$vendor_patch')."
+		setprop twrp.crypto.blocked 1
+		setprop crypto.ready 0
+		return 1
+	fi
+	boot_patch="$(getprop ro.bootimage.build.version.security_patch)"
+	case "$boot_patch" in
+		20[2-3][0-9]-0[1-9]-01|20[2-3][0-9]-1[0-2]-01) ;;
+		*) boot_patch="$system_patch" ;;
+	esac
+	$setprop_bin ro.bootimage.build.version.security_patch "$boot_patch"
+	if [ "$(getprop ro.bootimage.build.version.security_patch)" != "$boot_patch" ]; then
+		log_print 0 "Android 17 guard: could not set ro.bootimage.build.version.security_patch."
+		setprop twrp.crypto.blocked 1
+		setprop crypto.ready 0
+		return 1
+	fi
+	setprop twrp.crypto.blocked 0
 	log_print 1 "Starting KeyMint..."
 	setprop ctl.start vendor.keymint-qti
 	wait_for_service vendor.keymint-qti running
@@ -151,7 +193,9 @@ finish_error() {
 			fi
 		fi
 	fi
-	start_crypto_services
+	# Do not start KeyMint with properties that could not be read safely.
+	setprop twrp.crypto.blocked 1
+	setprop crypto.ready 0
 	log_print 0 "Script run incomplete. Device may not be ready for decryption."
 	exit 2
 }

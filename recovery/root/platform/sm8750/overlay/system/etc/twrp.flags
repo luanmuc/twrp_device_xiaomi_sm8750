@@ -5,6 +5,7 @@
 # mount point          fstype  device                                     device2                 flags
 
 # Logical partitions
+/mi_product            ext4    mi_product                                                         flags=display="Mi_PRODUCT"
 /mi_ext                ext4    mi_ext                                                             flags=display="Mi_EXT"
 /system_ext            ext4    system_ext                                                         flags=display="System_EXT"
 /system_dlkm           ext4    system_dlkm                                                        flags=display="System_DLKM"

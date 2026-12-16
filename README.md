@@ -1,6 +1,6 @@
 # TWRP for REDMI K80 Pro / POCO F7 Ultra（miro，SM8750）
 
-**v0.5 — 基于 lingqiqi5211 的开源设备树 `twrp_device_xiaomi_sm8750_sm8850`（`twrp-16.0` 分支）rebase**
+**v0.6 — 基于 lingqiqi5211 的开源设备树 `twrp_device_xiaomi_sm8750_sm8850`（`twrp-16.0` 分支）rebase，并吸收其他 Android 17 TWRP 的适配点**
 
 - 机型代号：`miro`（中国版 REDMI K80 Pro 24122RKC7C / 海外 POCO F7 Ultra）
 - 平台：骁龙 8 至尊版（SM8750 / sun）
@@ -21,6 +21,9 @@ variant-script 的 miro 分支都在）。本仓库在它之上只做了：
    `YARP_PLATFORM=sm8750`，`lunch twrp_sm8750-bp2a-eng`，`mka recoveryimage`，产物上传 Artifact）。
 2. 补充 Android 17 适配结论与验证记录（见 `ANDROID17-DIFF.md`）。
 3. 保留 `scripts/collect-logs.sh` 排错脚本；上游原 README 保留为 `UPSTREAM-README.md`。
+4. v0.6 吸收其他 Android 17 TWRP 的适配点：补 OS4 新增的 `mi_product` 逻辑分区（fstab / twrp.flags /
+   `AB_OTA_PARTITIONS`）；给 `prepdecrypt.sh` 加 Android 17 KeyMint 守卫（合成版本号 99.87.36 / 2099-12-31
+   或读不到真实 build.prop 时拒绝启动 KeyMint，避免 TA 返回 -62/-38）。详见 `ANDROID17-DIFF.md` 的 v0.6 节。
 
 ## 为什么认为它能用在 Android 17 上
 
