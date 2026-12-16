@@ -11,14 +11,24 @@ jobs:
     timeout-minutes: 350
 
     steps:
-      - name: 检出设备树
-        uses: actions/checkout@v4
-
-      - name: 释放磁盘空间
+      - name: 清理多余预装工具
         uses: rokibhasansagar/slimhub_actions@main
 
+      # 必须放在 checkout 之前：它会把大容量 LVM 卷挂到 $GITHUB_WORKSPACE 上
       - name: 扩大构建空间
         uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 2048
+          swap-size-mb: 2048
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+
+      - name: 检出设备树
+        uses: actions/checkout@v4
+        with:
+          path: device_tree
 
       - name: 配置 ccache
         uses: hendrikmuhs/ccache-action@v1.2
@@ -44,29 +54,29 @@ jobs:
 
       - name: 同步 TWRP 16.0 源码（TWRP-Test manifest）
         run: |
-          mkdir -p $HOME/twrp
-          cd $HOME/twrp
+          mkdir -p $GITHUB_WORKSPACE/twrp
+          cd $GITHUB_WORKSPACE/twrp
           repo init -u https://github.com/TWRP-Test/platform_manifest_twrp_aosp -b twrp-16.0 --depth=1
           repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
 
       - name: 放入设备树（device/xiaomi/sm8750）
         run: |
-          mkdir -p $HOME/twrp/device/xiaomi
-          cp -a $GITHUB_WORKSPACE $HOME/twrp/device/xiaomi/sm8750
-          rm -rf $HOME/twrp/device/xiaomi/sm8750/.git $HOME/twrp/device/xiaomi/sm8750/out
-          du -sh $HOME/twrp/device/xiaomi/sm8750
+          mkdir -p $GITHUB_WORKSPACE/twrp/device/xiaomi
+          cp -a $GITHUB_WORKSPACE/device_tree $GITHUB_WORKSPACE/twrp/device/xiaomi/sm8750
+          rm -rf $GITHUB_WORKSPACE/twrp/device/xiaomi/sm8750/.git $GITHUB_WORKSPACE/twrp/device/xiaomi/sm8750/out
+          du -sh $GITHUB_WORKSPACE/twrp/device/xiaomi/sm8750
 
       - name: 编译 recovery
         run: |
-          cd $HOME/twrp
-          source build/envsetup.sh
+          cd $GITHUB_WORKSPACE/twrp
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL=C
           export YARP_PLATFORM=sm8750
-          export CCACHE_DIR=$HOME/twrp/.ccache
+          export CCACHE_DIR=$GITHUB_WORKSPACE/twrp/.ccache
           export CCACHE_EXEC=$(command -v ccache)
           export CCACHE_MAXSIZE=5G
           export USE_CCACHE=1
+          source build/envsetup.sh
           lunch twrp_sm8750-bp2a-eng
           mka recoveryimage -j$(nproc --all)
 
@@ -74,7 +84,7 @@ jobs:
         if: always()
         run: |
           mkdir -p $GITHUB_WORKSPACE/out
-          OUT=$HOME/twrp/out/target/product/sm8750
+          OUT=$GITHUB_WORKSPACE/twrp/out/target/product/sm8750
           cp $OUT/recovery.img $GITHUB_WORKSPACE/out/ 2>/dev/null || true
           cp $OUT/recovery.img.sha256sum $GITHUB_WORKSPACE/out/ 2>/dev/null || true
           [ -f $GITHUB_WORKSPACE/out/recovery.img ] && (cd $GITHUB_WORKSPACE/out && sha256sum recovery.img > recovery.img.sha256)
