@@ -64,6 +64,8 @@ jobs:
 
       - name: 启动实时日志检查
         id: live_check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/out"
           CHECK_ID=$(python3 "$GITHUB_WORKSPACE/device_tree/.github/scripts/build_monitor.py" create "$GITHUB_WORKSPACE/out/build.log" 2>/tmp/live_check_create.err || true)
@@ -77,6 +79,8 @@ jobs:
 
       - name: 编译 recovery
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
           cd $GITHUB_WORKSPACE/twrp
