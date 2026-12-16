@@ -80,7 +80,12 @@ jobs:
             sudo swapon -p 100 "$ZRAM_DEV"
             echo "ZRAM enabled on $ZRAM_DEV"
           else
-            echo "WARNING: ZRAM 配置失败，将仅使用磁盘 swap"
+            echo "WARNING: ZRAM 不可用，在工作卷上创建 24G 备用 swapfile"
+            SWAP_FILE="$GITHUB_WORKSPACE/swapfile"
+            sudo fallocate -l 24G "$SWAP_FILE"
+            sudo chmod 600 "$SWAP_FILE"
+            sudo mkswap -f "$SWAP_FILE"
+            sudo swapon -p 50 "$SWAP_FILE"
           fi
           sudo sysctl -w vm.swappiness=180 vm.watermark_boost_factor=0 vm.watermark_scale_factor=125 || true
           free -h
