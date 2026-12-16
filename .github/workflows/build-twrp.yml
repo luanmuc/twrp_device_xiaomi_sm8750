@@ -67,9 +67,12 @@ jobs:
           export CCACHE_EXEC=$(command -v ccache)
           export CCACHE_MAXSIZE=5G
           export USE_CCACHE=1
+          free -h || true
+          df -h $GITHUB_WORKSPACE || true
           source build/envsetup.sh
           lunch twrp_sm8750-bp2a-eng
-          mka recoveryimage -j$(nproc --all)
+          # 控制并行编译内存占用，避免 ubuntu-latest 构建到一半被 OOM/失联
+          mka recoveryimage -j2
 
       - name: 收集产物
         if: always()
