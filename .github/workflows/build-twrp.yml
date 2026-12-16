@@ -1,5 +1,10 @@
 name: Build TWRP (sm8750 / miro)
 
+permissions:
+  actions: write
+  checks: write
+  contents: read
+
 on:
   workflow_dispatch:
   push:
@@ -18,8 +23,8 @@ jobs:
       - name: 扩大构建空间
         uses: easimon/maximize-build-space@master
         with:
-          root-reserve-mb: 2048
-          swap-size-mb: 8192
+          root-reserve-mb: 4096
+          swap-size-mb: 12288
           remove-dotnet: 'true'
           remove-android: 'true'
           remove-haskell: 'true'
@@ -57,6 +62,19 @@ jobs:
           rm -rf $GITHUB_WORKSPACE/twrp/device/xiaomi/sm8750/.git $GITHUB_WORKSPACE/twrp/device/xiaomi/sm8750/out
           du -sh $GITHUB_WORKSPACE/twrp/device/xiaomi/sm8750
 
+      - name: 启动实时日志检查
+        id: live_check
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          CHECK_ID=$(python3 "$GITHUB_WORKSPACE/device_tree/.github/scripts/build_monitor.py" create "$GITHUB_WORKSPACE/out/build.log" 2>/tmp/live_check_create.err || true)
+          if [ -n "$CHECK_ID" ]; then
+            echo "CHECK_ID=$CHECK_ID" >> "$GITHUB_ENV"
+            echo "live check-run: $CHECK_ID"
+          else
+            echo "warning: could not create live check run"
+            cat /tmp/live_check_create.err || true
+          fi
+
       - name: 编译 recovery
         shell: bash
         run: |
@@ -71,6 +89,17 @@ jobs:
           export USE_CCACHE=1
           mkdir -p "$GITHUB_WORKSPACE/out"
           BUILD_LOG="$GITHUB_WORKSPACE/out/build.log"
+
+          LIVE_PID=""
+          if [ -n "${CHECK_ID:-}" ]; then
+            (
+              while true; do
+                sleep 30
+                python3 "$GITHUB_WORKSPACE/device_tree/.github/scripts/build_monitor.py" update "$CHECK_ID" "$BUILD_LOG" >/dev/null 2>>/tmp/live_check_update.err || true
+              done
+            ) &
+            LIVE_PID=$!
+          fi
 
           (
             set -eo pipefail
@@ -95,8 +124,8 @@ jobs:
             lunch twrp_sm8750-bp2a-eng
 
             JOBS="$(nproc 2>/dev/null || echo 2)"
-            [ "$JOBS" -gt 4 ] && JOBS=4
-            [ "$JOBS" -lt 2 ] && JOBS=2
+            [ "$JOBS" -gt 2 ] && JOBS=2
+            [ "$JOBS" -lt 1 ] && JOBS=1
             echo "=== 并行编译任务数：${JOBS} ==="
 
             # 输出每条 Ninja 实际命令与完整编译器报错，便于出错时直接定位具体命令/源码行
@@ -104,6 +133,13 @@ jobs:
             mka recoveryimage -j"$JOBS"
           ) 2>&1 | tee "$BUILD_LOG"
           rc=${PIPESTATUS[0]}
+          if [ -n "${LIVE_PID:-}" ]; then
+            kill "$LIVE_PID" 2>/dev/null || true
+          fi
+          if [ -n "${CHECK_ID:-}" ]; then
+            if [ "$rc" -eq 0 ]; then LIVE_CONCLUSION=success; else LIVE_CONCLUSION=failure; fi
+            python3 "$GITHUB_WORKSPACE/device_tree/.github/scripts/build_monitor.py" finish "$CHECK_ID" "$BUILD_LOG" "$LIVE_CONCLUSION" 2>/tmp/live_check_finish.err || true
+          fi
           set -e
           echo "BUILD_EXIT_CODE=${rc}" | tee -a "$BUILD_LOG"
           echo "=== 构建后资源 ==="
