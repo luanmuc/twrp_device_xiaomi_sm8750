@@ -167,8 +167,8 @@ jobs:
             source build/envsetup.sh
             lunch twrp_sm8750-bp2a-eng
 
-            JOBS="$(nproc 2>/dev/null || echo 2)"
-            [ "$JOBS" -gt 2 ] && JOBS=2
+            JOBS="$(nproc 2>/dev/null || echo 4)"
+            [ "$JOBS" -gt 4 ] && JOBS=4
             [ "$JOBS" -lt 1 ] && JOBS=1
             echo "=== 并行编译任务数：${JOBS} ==="
 
