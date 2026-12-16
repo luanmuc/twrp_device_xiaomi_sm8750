@@ -35,15 +35,6 @@ jobs:
         with:
           create-symlink: true
 
-      - name: 配置 zram
-        run: |
-          sudo apt install linux-modules-extra-$(uname -r) zram-tools -y
-          sudo modprobe zram
-          sudo sed -i 's/^#PERCENT=50/PERCENT=90/' /etc/default/zramswap
-          sudo sed -i 's/^#PRIORITY=100/PRIORITY=1000/' /etc/default/zramswap
-          sudo systemctl restart zramswap
-          zramctl
-
       - name: 安装依赖
         run: |
           export DEBIAN_FRONTEND=noninteractive
