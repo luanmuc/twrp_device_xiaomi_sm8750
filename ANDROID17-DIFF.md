@@ -209,3 +209,25 @@ v0.6 改动：
 
 KeyMint 与 TEE/TA 的实际协商、FBEv2 wrappedkey 解包、metadata 解密、f2fs 挂载和锁屏密码校验，云主机无法执行。
 在真机 `fastboot boot` 临时启动前不要格式化 data，先保留 `/tmp/recovery.log`。
+
+---
+
+## v0.7：换入官方 Android 17 KeyMint / Gatekeeper blobs（本地提交，待重编）
+
+依据 2026-12-16 三方复核，采用本地已缓存的官方 OS4.0.3.0.XOMCNXM 全量包
+`/home/user/work/rom/vendor_pick/` 原厂文件替换 v0.6 里 A16 时期的预编译 blobs，
+并按成熟 `twrp-dada-android17-generic` 的 `config/blobs.json` 做同样的 ELF NEEDED 修补：
+
+| 树内文件 | 来源与处理 | 修补后大小 | patched sha256 |
+|---|---|---:|---|
+| `vendor/bin/hw/android.hardware.gatekeeper-service-qti` | 官方 A17 + `add-needed libcxx.so` | 66,376 B | `4864c8386a56…` |
+| `vendor/bin/hw/android.hardware.security.keymint-service-qti` | 官方 A17 + `replace-needed libbinder_ndk.so libbinder_ndk-sdk35.so` + `add-needed libcxx.so` | 203,008 B | `94b7b57fd998…` |
+| `vendor/lib64/libqtikeymint.so` | 官方 A17 原样 | 307,056 B | `7291774d6b91…` |
+| `vendor/lib64/libkeymasterdeviceutils.so` | 官方 A17 原样 | 84,552 B | `9c46e6677993…` |
+| `vendor/lib64/libkeymasterutils.so` | 官方 A17 + `add-needed libcrypto-sdk35.so` | 349,528 B | `647a07ca1a0b…` |
+
+验证：五个 ELF 均为 AArch64；修补后的 DT_NEEDED 集合与 v0.6 原有预编译文件逐项一致；
+其余 NDK 库（keymint-V3/rkp-V3/secureclock-V1/sharedsecret-V1/gatekeeper-V1、`libkeymaster_messages.so`、
+`libqtigatekeeper.so`）官方哈希与树内已有文件完全一致，无需替换。官方 `vendor/lib64` 的
+`android.hardware.keymaster@4.0/4.1.so`、libbase/libcrypto/libcutils/libhidlbase/libutils 由本镜像
+`/system/lib64` 版本提供；dada 的 blob 清单同样不替换这些库，且无需新增依赖闭包。
